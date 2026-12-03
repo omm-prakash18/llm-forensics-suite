@@ -1,6 +1,24 @@
 import re
 import numpy as np
 
+# A sentence ends at . ! ? (or their full-width CJK forms / the Devanagari danda).
+# After Latin punctuation we only split when the next sentence does not start with a
+# lowercase letter or digit, so "e.g. this" and "3.5 points" stay intact, while
+# scripts without letter case (Hindi, Chinese, Arabic...) are still split.
+_SENTENCE_SPLIT = re.compile(
+    r'(?<=[.!?])\s+(?=[^\sa-z0-9])'
+    r'|(?<=[。！？।])\s*'
+    r'|\n{2,}'
+)
+
+
+def split_sentences(text: str) -> list:
+    """Split text into sentences; works for English and non-English scripts."""
+    if not text:
+        return []
+    parts = _SENTENCE_SPLIT.split(text)
+    return [p.strip() for p in parts if p and p.strip()]
+
 def extract_features(text: str) -> dict:
     """
     Extracts comprehensive stylometric, lexical, syntactic, and structural signals from text.
@@ -26,9 +44,7 @@ def extract_features(text: str) -> dict:
     hedging_rate = (hedge_count / num_tokens) * 100 if num_tokens > 0 else 0
 
     # 2. Syntactic Signals
-    # Improved sentence splitter
-    sentences = re.split(r'(?<=[.!?])\s+(?=[A-Z])|(?<=[.!?])\s*$', text)
-    sentences = [s.strip() for s in sentences if s.strip()]
+    sentences = split_sentences(text)
     sentence_lengths = [len(re.findall(r'\b\w+\b', sent)) for sent in sentences]
     
     mean_sentence_length = float(np.mean(sentence_lengths)) if sentence_lengths else 0.0

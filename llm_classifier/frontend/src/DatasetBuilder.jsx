@@ -1,6 +1,8 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { Fragment, useState, useEffect, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Database, Plus, Download, Trash2, Search, Activity, AlertTriangle, CheckCircle, Play, Layers, Copy, X, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react';
+import { Database, Plus, Download, Trash2, Search, Activity, AlertTriangle, CheckCircle, Play, Layers, Copy, X, ChevronDown, ChevronUp } from 'lucide-react';
+import { API_BASE } from './lib/api';
+import { toCsv, downloadText } from './lib/text';
 
 const PRESET_TOPICS = [
   "Explain quantum entanglement", "The ethics of AI in hiring", "How does a transformer model work",
@@ -31,6 +33,7 @@ const Toast = ({ toast }) => (
   <AnimatePresence>
     {toast && (
       <motion.div
+        role={toast.type === 'success' ? 'status' : 'alert'}
         initial={{ y: -60, opacity: 0 }}
         animate={{ y: 20, opacity: 1 }}
         exit={{ y: -60, opacity: 0 }}
@@ -96,13 +99,13 @@ const DatasetBuilder = () => {
 
   const fetchDataset = useCallback(async (query = '') => {
     try {
-      const resp = await fetch(`http://127.0.0.1:8000/dataset${query ? `?search=${encodeURIComponent(query)}` : ''}`);
+      const resp = await fetch(`${API_BASE}/dataset${query ? `?search=${encodeURIComponent(query)}` : ''}`);
       if (!resp.ok) throw new Error('Failed to fetch dataset');
       const data = await resp.json();
       setDataset(data);
       if (!query) setFullDataset(data);
-    } catch (err) {
-      // showToast(`Fetch error: ${err.message}`);
+    } catch {
+      // Backend offline: keep the current (possibly empty) list.
     }
   }, []);
 
@@ -127,7 +130,7 @@ const DatasetBuilder = () => {
   // ── API Call ─────────────────────────────────────────
   const generateSample = async (topic, selectedModel, textType, lengthTargetLabel) => {
     try {
-      const response = await fetch('http://127.0.0.1:8000/generate', {
+      const response = await fetch(`${API_BASE}/generate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -140,7 +143,7 @@ const DatasetBuilder = () => {
 
       if (!response.ok) {
         let detail = `Server Error: ${response.status}`;
-        try { const e = await response.json(); detail = e.detail || detail; } catch (_) {}
+        try { const e = await response.json(); detail = (typeof e.detail === 'string' && e.detail) || detail; } catch { /* non-JSON error body */ }
         throw new Error(detail);
       }
 
@@ -184,7 +187,6 @@ const DatasetBuilder = () => {
     const total = batchModels.length * samplesPerModel;
     setBatchProgress({ current: 0, total, model: '', topic: '', success: 0, failed: 0 });
 
-    let currentDataset = [...dataset];
     let successCount = 0;
     let failedCount = 0;
 
@@ -218,26 +220,28 @@ const DatasetBuilder = () => {
   // ── Delete (animated) ────────────────────────────────
   const deleteRow = useCallback(async (id) => {
     try {
-      const resp = await fetch(`http://127.0.0.1:8000/dataset/${id}`, { method: 'DELETE' });
+      const resp = await fetch(`${API_BASE}/dataset/${id}`, { method: 'DELETE' });
       if (!resp.ok) throw new Error('Failed to delete item');
       
       setDeletingRows(prev => [...prev, id]);
       setTimeout(() => {
         setDeletingRows(prev => prev.filter(r => r !== id));
         setDataset(prev => prev.filter(s => s.id !== id));
+        setFullDataset(prev => prev.filter(s => s.id !== id));
       }, 400);
     } catch (err) {
       showToast(`Delete failed: ${err.message}`);
     }
-  }, []);
+  }, [showToast]);
 
   const clearAll = async () => {
     if (!window.confirm('Clear all samples from the backend database?')) return;
     try {
-      const resp = await fetch('http://127.0.0.1:8000/dataset', { method: 'DELETE' });
+      const resp = await fetch(`${API_BASE}/dataset`, { method: 'DELETE' });
       if (!resp.ok) throw new Error('Failed to clear dataset');
       
       setDataset([]);
+      setFullDataset([]);
       setExpandedRow(null);
       showToast('Dataset cleared from backend', 'success');
     } catch (err) {
@@ -248,15 +252,11 @@ const DatasetBuilder = () => {
   // ── Export ───────────────────────────────────────────
   const exportJSON = async () => {
     try {
-      const resp = await fetch('http://127.0.0.1:8000/dataset');
+      const resp = await fetch(`${API_BASE}/dataset`);
       const allData = await resp.json();
       if (allData.length === 0) { showToast('No data to export'); return; }
       
-      const blob = new Blob([JSON.stringify(allData, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = `llm_dataset_${Date.now()}.json`; a.click();
-      URL.revokeObjectURL(url);
+      downloadText(`llm_dataset_${Date.now()}.json`, JSON.stringify(allData, null, 2));
       showToast(`Exported ${allData.length} samples as JSON`, 'success');
     } catch (err) {
       showToast(`Export failed: ${err.message}`);
@@ -265,22 +265,13 @@ const DatasetBuilder = () => {
 
   const exportCSV = async () => {
     try {
-      const resp = await fetch('http://127.0.0.1:8000/dataset');
+      const resp = await fetch(`${API_BASE}/dataset`);
       const allData = await resp.json();
       if (allData.length === 0) { showToast('No data to export'); return; }
 
       const headers = ['id', 'model_label', 'topic', 'text_type', 'length_target', 'word_count', 'char_count', 'timestamp', 'text'];
-      const csvRows = allData.map(d => headers.map(h => {
-        let val = (d[h] ?? '').toString();
-        if (h === 'text') val = `"${val.replace(/"/g, '""')}"`;
-        return val;
-      }).join(','));
-      
-      const blob = new Blob([[headers.join(','), ...csvRows].join('\n')], { type: 'text/csv' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = `llm_dataset_${Date.now()}.csv`; a.click();
-      URL.revokeObjectURL(url);
+      // Every field is RFC 4180-escaped (topics with commas/quotes used to break rows).
+      downloadText(`llm_dataset_${Date.now()}.csv`, toCsv(allData, headers), 'text/csv;charset=utf-8');
       showToast(`Exported ${allData.length} samples as CSV`, 'success');
     } catch (err) {
       showToast(`Export failed: ${err.message}`);
@@ -356,7 +347,7 @@ const DatasetBuilder = () => {
         )}
       </AnimatePresence>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '380px 1fr', gap: '2rem' }}>
+      <div className="layout-side-main">
         {/* ── Left Column ── */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
 
@@ -624,7 +615,7 @@ const DatasetBuilder = () => {
                     const isDeleting = deletingRows.includes(d.id);
                     const isExpanded = expandedRow === d.id;
                     return (
-                      <React.Fragment key={d.id}>
+                      <Fragment key={d.id}>
                         <tr
                           onClick={() => setExpandedRow(isExpanded ? null : d.id)}
                           style={{
@@ -750,7 +741,7 @@ const DatasetBuilder = () => {
                             </tr>
                           )}
                         </AnimatePresence>
-                      </React.Fragment>
+                      </Fragment>
                     );
                   })}
                 </tbody>

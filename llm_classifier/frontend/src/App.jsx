@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Shield, LayoutDashboard, Database, Fingerprint, Target } from 'lucide-react';
+import { useCallback, useState } from 'react';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { LayoutDashboard, Database, Fingerprint, Target } from 'lucide-react';
 import CurveLoops from './CurveLoops';
 import PixelTransition from './PixelTransition';
 import ClassifierDashboard from './ClassifierDashboard';
@@ -8,61 +8,55 @@ import DatasetBuilder from './DatasetBuilder';
 import SignalExplainer from './SignalExplainer';
 import AccuracyBoard from './AccuracyBoard';
 
+const TABS = [
+  { id: 'live', label: 'Live Classifier', short: 'Classify', Icon: LayoutDashboard },
+  { id: 'dataset', label: 'Dataset Builder', short: 'Dataset', Icon: Database },
+  { id: 'signals', label: 'Signal Explainer', short: 'Signals', Icon: Fingerprint },
+  { id: 'accuracy', label: 'Accuracy Board', short: 'Accuracy', Icon: Target },
+];
+
 function App() {
   const [activeTab, setActiveTab] = useState('live');
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [nextTab, setNextTab] = useState(null);
+  const reduceMotion = useReducedMotion();
 
   const handleTabChange = (tab) => {
     if (tab === activeTab || isTransitioning) return;
+    if (reduceMotion) {
+      setActiveTab(tab);
+      return;
+    }
     setNextTab(tab);
     setIsTransitioning(true);
   };
 
-  const onTransitionComplete = () => {
-    setActiveTab(nextTab);
+  const onTransitionComplete = useCallback(() => {
+    setActiveTab((current) => nextTab ?? current);
     setIsTransitioning(false);
-  };
+  }, [nextTab]);
 
   return (
     <>
-      <CurveLoops />
+      <a className="skip-link" href="#main">Skip to content</a>
+      {!reduceMotion && <CurveLoops />}
       <PixelTransition isTransitioning={isTransitioning} onTransitionComplete={onTransitionComplete} />
-      
+
       <div style={{ position: 'relative', zIndex: 1, minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
-        {/* Header/Nav */}
-        <header style={{ 
-          padding: '1.5rem 2rem', 
-          display: 'flex', 
-          justifyContent: 'space-between', 
-          alignItems: 'center',
-          borderBottom: '1px solid rgba(255, 253, 242, 0.08)',
-          background: 'rgba(0, 0, 0, 0.6)',
-          backdropFilter: 'blur(24px)'
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem' }} className="animate-float">
-            <div style={{ 
-              borderRadius: '12px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 0 30px rgba(148, 199, 255, 0.2)',
-              overflow: 'hidden',
-              background: '#0a0e17'
-            }}>
-              <img 
-                src="/logo.png" 
-                alt="LLM Forensics Logo" 
-                style={{ 
-                  height: '56px', 
-                  width: '56px', 
-                  objectFit: 'cover',
-                  objectPosition: 'center 15%' // crop to the shield part if it has text at the bottom
-                }} 
+        <header className="app-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+            <div style={{ borderRadius: '12px', overflow: 'hidden', background: '#0a0e17', boxShadow: '0 0 30px rgba(148, 199, 255, 0.2)', display: 'flex' }}>
+              <img
+                className="brand-logo"
+                src="/logo.png"
+                alt=""
+                width="56"
+                height="56"
+                style={{ height: '56px', width: '56px', objectFit: 'cover', objectPosition: 'center 15%' }}
               />
             </div>
             <div>
-              <h1 style={{ fontSize: '1.6rem', fontWeight: 800, letterSpacing: '-0.5px', marginBottom: '-4px' }} className="text-gradient">
+              <h1 className="text-gradient brand-title" style={{ fontSize: '1.6rem', fontWeight: 800, letterSpacing: '-0.5px', marginBottom: '-4px' }}>
                 LLM Forensics
               </h1>
               <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '1px' }}>
@@ -71,43 +65,32 @@ function App() {
             </div>
           </div>
 
-          <nav style={{ display: 'flex', gap: '0.5rem' }}>
-            <NavButton 
-              active={activeTab === 'live'} 
-              onClick={() => handleTabChange('live')}
-              icon={<LayoutDashboard size={18} />}
-              label="Live Classifier"
-            />
-            <NavButton 
-              active={activeTab === 'dataset'} 
-              onClick={() => handleTabChange('dataset')}
-              icon={<Database size={18} />}
-              label="Dataset Builder"
-            />
-            <NavButton 
-              active={activeTab === 'signals'} 
-              onClick={() => handleTabChange('signals')}
-              icon={<Fingerprint size={18} />}
-              label="Signal Explainer"
-            />
-            <NavButton 
-              active={activeTab === 'accuracy'} 
-              onClick={() => handleTabChange('accuracy')}
-              icon={<Target size={18} />}
-              label="Accuracy Board"
-            />
+          <nav className="app-nav" aria-label="Main sections">
+            {TABS.map(({ id, label, short, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                className="nav-button"
+                aria-current={activeTab === id ? 'page' : undefined}
+                onClick={() => handleTabChange(id)}
+                title={label}
+              >
+                <Icon size={18} aria-hidden="true" />
+                <span className="nav-label-long">{label}</span>
+                <span className="nav-label-short">{short}</span>
+              </button>
+            ))}
           </nav>
         </header>
 
-        {/* Main Content Area */}
-        <main style={{ flex: 1, padding: '4rem 2rem' }}>
+        <main id="main" className="app-main" tabIndex={-1}>
           <AnimatePresence mode="wait">
             {!isTransitioning && (
               <motion.div
                 key={activeTab}
-                initial={{ opacity: 0, y: 20 }}
+                initial={reduceMotion ? false : { opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -20 }}
+                exit={reduceMotion ? undefined : { opacity: 0, y: -20 }}
                 transition={{ duration: 0.3 }}
               >
                 {activeTab === 'live' && <ClassifierDashboard />}
@@ -122,36 +105,5 @@ function App() {
     </>
   );
 }
-
-const NavButton = ({ active, onClick, icon, label }) => (
-  <button 
-    onClick={onClick}
-    style={{
-      background: active ? 'rgba(255, 253, 242, 0.1)' : 'transparent',
-      border: '1px solid',
-      borderColor: active ? 'rgba(255,253,242,0.2)' : 'transparent',
-      color: active ? 'var(--cream)' : 'var(--text-secondary)',
-      padding: '0.5rem 1rem',
-      borderRadius: '8px',
-      display: 'flex',
-      alignItems: 'center',
-      gap: '0.5rem',
-      cursor: 'pointer',
-      fontFamily: 'var(--font-sans)',
-      fontWeight: 500,
-      transition: 'all 0.2s ease',
-      backdropFilter: active ? 'blur(8px)' : 'none',
-    }}
-    onMouseEnter={(e) => {
-      if (!active) Object.assign(e.currentTarget.style, { background: 'rgba(255,253,242,0.06)', color: 'var(--cream)', borderColor: 'rgba(255,253,242,0.12)' });
-    }}
-    onMouseLeave={(e) => {
-      if (!active) Object.assign(e.currentTarget.style, { background: 'transparent', color: 'var(--text-secondary)', borderColor: 'transparent' });
-    }}
-  >
-    {React.cloneElement(icon, { color: active ? 'var(--cream)' : 'currentColor' })}
-    {label}
-  </button>
-);
 
 export default App;
