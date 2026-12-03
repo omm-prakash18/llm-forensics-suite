@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Target, AlertTriangle, TrendingUp, History, Info, ThumbsUp, ThumbsDown, Activity } from 'lucide-react';
-import axios from 'axios';
+import { Fragment, useState, useEffect } from 'react';
+import { motion } from 'framer-motion';
+import { AlertTriangle, TrendingUp, History, ThumbsUp, ThumbsDown, Activity } from 'lucide-react';
+import { api } from './lib/api';
+import { HISTORY_KEY, readJsonArray, writeJson } from './lib/storage';
 
 const MODELS = ['GPT-4', 'Claude', 'Gemini', 'LLaMA', 'Mistral'];
 
@@ -21,6 +22,24 @@ const CONFUSION_MATRIX = [
   [5, 7, 5, 3, 74]
 ];
 
+const FALLBACK_RECS = [
+  { pair: 'GPT-4 ↔ Claude', reason: 'Shared formal tone and hedging phrases.', fix: 'Increase em-dash feature weight by 2×.', gain: 4 },
+  { pair: 'Mistral ↔ LLaMA', reason: 'Both use efficient, concise writing styles.', fix: 'Add sentence length variance signal.', gain: 6 },
+  { pair: 'Gemini ↔ GPT-4', reason: 'Both models use heavy list formatting.', fix: 'Reward markdown-specific bold markers more.', gain: 5 }
+];
+
+async function loadRecommendations() {
+  try {
+    const res = await api.post('/recommendations', {
+      confusion_matrix: CONFUSION_MATRIX,
+      feature_weights: { em_dash: 3, bullets: 2, bold: 4 }
+    }, { timeout: 8000 });
+    return Array.isArray(res.data) && res.data.length ? res.data : FALLBACK_RECS;
+  } catch {
+    return FALLBACK_RECS; // graceful fallback when the backend is unreachable
+  }
+}
+
 const Sparkline = ({ values, color }) => {
   const width = 100;
   const height = 20;
@@ -33,38 +52,25 @@ const Sparkline = ({ values, color }) => {
 };
 
 const AccuracyBoard = () => {
-  const [history, setHistory] = useState([]);
+  // Read lazily and defensively: corrupt localStorage used to crash this tab.
+  const [history, setHistory] = useState(() => readJsonArray(HISTORY_KEY));
   const [recommendations, setRecommendations] = useState([]);
-  const [loadingRecs, setLoadingRecs] = useState(false);
+  const [loadingRecs, setLoadingRecs] = useState(true);
 
   useEffect(() => {
-    const saved = localStorage.getItem('llm_forensics_history');
-    if (saved) setHistory(JSON.parse(saved));
-    fetchRecommendations();
+    let cancelled = false;
+    loadRecommendations().then((recs) => {
+      if (cancelled) return;
+      setRecommendations(recs);
+      setLoadingRecs(false);
+    });
+    return () => { cancelled = true; };
   }, []);
-
-  const fetchRecommendations = async () => {
-    setLoadingRecs(true);
-    try {
-      const res = await axios.post('http://127.0.0.1:8000/recommendations', {
-        confusion_matrix: CONFUSION_MATRIX,
-        feature_weights: { em_dash: 3, bullets: 2, bold: 4 }
-      }, { timeout: 8000 });
-      setRecommendations(Array.isArray(res.data) ? res.data : []);
-    } catch (err) {
-      // Graceful fallback when backend is unreachable
-      setRecommendations([
-        { pair: 'GPT-4 ↔ Claude', reason: 'Shared formal tone and hedging phrases.', fix: 'Increase em-dash feature weight by 2×.', gain: 4 },
-        { pair: 'Mistral ↔ LLaMA', reason: 'Both use efficient, concise writing styles.', fix: 'Add sentence length variance signal.', gain: 6 },
-        { pair: 'Gemini ↔ GPT-4', reason: 'Both models use heavy list formatting.', fix: 'Reward markdown-specific bold markers more.', gain: 5 }
-      ]);
-    } finally { setLoadingRecs(false); }
-  };
 
   const markCorrect = (id, actual) => {
     const updated = history.map(h => h.id === id ? { ...h, actual, correct: h.winner === actual } : h);
     setHistory(updated);
-    localStorage.setItem('llm_forensics_history', JSON.stringify(updated));
+    writeJson(HISTORY_KEY, updated);
   };
 
   const ratedHistory = history.filter(h => h.correct !== null);
@@ -85,7 +91,7 @@ const AccuracyBoard = () => {
       </div>
 
       {/* Model Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '1rem', marginBottom: '2.5rem' }}>
+      <div className="layout-five" style={{ marginBottom: '2.5rem' }}>
         {Object.entries(ACCURACY_DATA).map(([model, data]) => (
           <div key={model} className="glass-panel" style={{ padding: '1.25rem', textAlign: 'center' }}>
             <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
@@ -105,18 +111,18 @@ const AccuracyBoard = () => {
         ))}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 400px', gap: '2.5rem' }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '2.5rem' }}>
+      <div className="layout-main-wide-side">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '2.5rem', minWidth: 0 }}>
           {/* Confusion Matrix */}
           <div className="glass-panel" style={{ padding: '2rem' }}>
             <h3 style={{ marginBottom: '1.5rem' }}>Confusion Matrix (Heatmap)</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: '100px repeat(5, 1fr) 60px', gap: '4px' }}>
+            <div className="scroll-x"><div style={{ display: 'grid', gridTemplateColumns: '80px repeat(5, minmax(44px, 1fr)) 50px', gap: '4px', minWidth: '420px' }}>
               <div />
               {MODELS.map(m => <div key={m} style={{ textAlign: 'center', fontSize: '0.65rem', fontWeight: 700 }}>{m}</div>)}
               <div style={{ textAlign: 'center', fontSize: '0.65rem', opacity: 0.5 }}>Total</div>
               
               {MODELS.map((actual, rowIdx) => (
-                <React.Fragment key={actual}>
+                <Fragment key={actual}>
                   <div style={{ textAlign: 'right', paddingRight: '1rem', alignSelf: 'center', fontSize: '0.7rem', fontWeight: 700 }}>{actual}</div>
                   {CONFUSION_MATRIX[rowIdx].map((val, colIdx) => (
                     <motion.div 
@@ -134,9 +140,9 @@ const AccuracyBoard = () => {
                     </motion.div>
                   ))}
                   <div style={{ textAlign: 'center', alignSelf: 'center', fontSize: '0.75rem', fontWeight: 700, opacity: 0.5 }}>100%</div>
-                </React.Fragment>
+                </Fragment>
               ))}
-            </div>
+            </div></div>
           </div>
 
           {/* Classification History */}
@@ -149,7 +155,7 @@ const AccuracyBoard = () => {
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
               {history.length > 0 ? history.slice(0, 10).map(h => (
-                <div key={h.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1rem', background: 'rgba(255,253,242,0.02)', borderRadius: '8px', border: '1px solid rgba(255,253,242,0.06)' }}>
+                <div key={h.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', padding: '1rem', background: 'rgba(255,253,242,0.02)', borderRadius: '8px', border: '1px solid rgba(255,253,242,0.06)' }}>
                   <div style={{ flex: 1 }}>
                     <div style={{ fontSize: '0.7rem', opacity: 0.4, marginBottom: '0.25rem' }}>{new Date(h.timestamp).toLocaleTimeString()}</div>
                     <div style={{ fontSize: '0.85rem', opacity: 0.8 }}>"{h.text_preview}..."</div>
@@ -157,11 +163,11 @@ const AccuracyBoard = () => {
                   <div style={{ display: 'flex', alignItems: 'center', gap: '1.5rem' }}>
                     <div style={{ textAlign: 'right' }}>
                       <div style={{ fontSize: '0.6rem', textTransform: 'uppercase', opacity: 0.5 }}>Predicted</div>
-                      <div style={{ color: ACCURACY_DATA[h.winner]?.color || '#fff', fontWeight: 800, fontSize: '0.85rem' }}>{h.winner} ({(h.confidence*100).toFixed(0)}%)</div>
+                      <div style={{ color: ACCURACY_DATA[h.winner]?.color || '#fff', fontWeight: 800, fontSize: '0.85rem' }}>{h.winner} ({((Number(h.confidence) || 0)*100).toFixed(0)}%)</div>
                     </div>
                     <div style={{ display: 'flex', gap: '0.5rem' }}>
-                      <button className="glass-button" style={{ padding: '0.4rem', color: h.correct === true ? '#10a37f' : 'inherit' }} onClick={() => markCorrect(h.id, h.winner)}><ThumbsUp size={14} /></button>
-                      <button className="glass-button" style={{ padding: '0.4rem', color: h.correct === false ? '#ef4444' : 'inherit' }} onClick={() => markCorrect(h.id, 'Other')}><ThumbsDown size={14} /></button>
+                      <button className="glass-button" aria-label="Mark prediction correct" aria-pressed={h.correct === true} style={{ padding: '0.4rem', color: h.correct === true ? '#10a37f' : 'inherit' }} onClick={() => markCorrect(h.id, h.winner)}><ThumbsUp size={14} /></button>
+                      <button className="glass-button" aria-label="Mark prediction wrong" aria-pressed={h.correct === false} style={{ padding: '0.4rem', color: h.correct === false ? '#ef4444' : 'inherit' }} onClick={() => markCorrect(h.id, 'Other')}><ThumbsDown size={14} /></button>
                     </div>
                   </div>
                 </div>

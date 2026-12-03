@@ -91,3 +91,17 @@ Distributed under the MIT License. See `LICENSE` for more information.
 
 ---
 *Created for forensic data scientists and AI safety researchers.*
+
+## Testing
+
+```bash
+# Backend (from llm_classifier/)
+pip install -r requirements-dev.txt
+pytest -q
+
+# Frontend (from llm_classifier/frontend/)
+npm ci
+npm test && npm run lint && npm run build
+```
+
+Configuration: copy `llm_classifier/.env.example` to `llm_classifier/.env` (optional `GEMINI_API_KEY`, `CORS_ORIGINS`) and set `VITE_API_URL` for the frontend if the API is not on `http://127.0.0.1:8000`. Without a Gemini key the classifier uses its rule-based fallback and generation returns 503.

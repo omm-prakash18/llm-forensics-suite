@@ -1,7 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
-import { Info, Fingerprint, Zap, Search, Activity, Target } from 'lucide-react';
-import axios from 'axios';
+import { Activity } from 'lucide-react';
+import { api, errorMessage } from './lib/api';
+import { modelColor } from './lib/models';
+import { normalizeFeatures } from './lib/signals';
+import { countWords } from './lib/text';
+import { getLastClassification } from './lib/storage';
 
 const SIGNALS = [
   { id: 'em_dash_rate', name: 'Em dash rate', desc: 'Claude uses ~4x more em dashes than any other model' },
@@ -47,7 +51,7 @@ const RadarChart = ({ data, size = 300 }) => {
   };
 
   return (
-    <svg width={size} height={size} style={{ overflow: 'visible' }}>
+    <svg viewBox={`-40 -20 ${size + 80} ${size + 40}`} width="100%" style={{ maxWidth: size + 80, overflow: 'visible' }} role="img" aria-label={data ? 'Radar chart of your text against model baselines' : 'Radar chart of model baselines'}>
       {[0.2, 0.4, 0.6, 0.8, 1].map(r => (
         <circle key={r} cx={center} cy={center} r={radius * r} fill="none" stroke="rgba(255,253,242,0.06)" />
       ))}
@@ -55,7 +59,7 @@ const RadarChart = ({ data, size = 300 }) => {
         <line key={i} x1={center} y1={center} x2={center + Math.cos(i * angleStep - Math.PI / 2) * radius} y2={center + Math.sin(i * angleStep - Math.PI / 2) * radius} stroke="rgba(255,253,242,0.06)" />
       ))}
       {Object.entries(REF_VALUES).map(([m, values]) => (
-        <polygon key={m} points={getPoints(values)} fill={DNA_CARDS.find(c => c.model === m).color} fillOpacity="0.05" stroke={DNA_CARDS.find(c => c.model === m).color} strokeWidth="1" strokeOpacity="0.2" />
+        <polygon key={m} points={getPoints(values)} fill={modelColor(m)} fillOpacity="0.05" stroke={modelColor(m)} strokeWidth="1" strokeOpacity="0.2" />
       ))}
       {data && (
         <motion.polygon 
@@ -68,7 +72,7 @@ const RadarChart = ({ data, size = 300 }) => {
         />
       )}
       {SIGNALS.map((s, i) => (
-        <text key={i} x={center + Math.cos(i * angleStep - Math.PI / 2) * (radius + 20)} y={center + Math.sin(i * angleStep - Math.PI / 2) * (radius + 20)} fill="rgba(255,253,242,0.4)" fontSize="8" textAnchor="middle">
+        <text key={i} x={center + Math.cos(i * angleStep - Math.PI / 2) * (radius + 20)} y={center + Math.sin(i * angleStep - Math.PI / 2) * (radius + 20)} fill="rgba(255,253,242,0.7)" fontSize="9" textAnchor="middle">
           {s.name}
         </text>
       ))}
@@ -79,22 +83,20 @@ const RadarChart = ({ data, size = 300 }) => {
 const SignalExplainer = () => {
   const [probeText, setProbeText] = useState('');
   const [probeResult, setProbeResult] = useState(null);
+  const [probeError, setProbeError] = useState('');
   const [activeSignal, setActiveSignal] = useState(null);
   const [scatterX, setScatterX] = useState('em_dash_rate');
   const [scatterY, setScatterY] = useState('bullet_density');
   const [dataset, setDataset] = useState([]);
-  const [latestAnalysis, setLatestAnalysis] = useState(null);
+  const [latestAnalysis, setLatestAnalysis] = useState(getLastClassification);
 
   useEffect(() => {
     const fetchDataset = async () => {
       try {
-        const resp = await fetch('http://127.0.0.1:8000/dataset');
-        if (resp.ok) {
-          const data = await resp.json();
-          setDataset(data);
-        }
-      } catch (err) {
-        console.error('Failed to fetch dataset:', err);
+        const resp = await api.get('/dataset', { timeout: 8000 });
+        if (Array.isArray(resp.data)) setDataset(resp.data);
+      } catch {
+        // Backend offline: the explorer falls back to synthetic demo data.
       }
     };
     fetchDataset();
@@ -106,49 +108,27 @@ const SignalExplainer = () => {
     return () => window.removeEventListener('llm_classification_complete', handleAnalysis);
   }, []);
 
+  const probeReady = countWords(probeText) >= 10;
+
   useEffect(() => {
-    let timeout;
-    const wordCount = probeText.trim().split(/\s+/).filter(w => w).length;
-    if (wordCount < 10) {
-      setProbeResult(null);
-      return;
-    }
-    timeout = setTimeout(async () => {
+    if (!probeReady) return undefined;
+    let cancelled = false;
+    const timeout = setTimeout(async () => {
       try {
-        const featuresRes = await axios.post('http://127.0.0.1:8000/features', { text: probeText }, { timeout: 8000 });
-        const rawFeatures = featuresRes.data;
-        // Normalize raw feature values to 0-100 scale for radar chart display
-        const SCALE_MAP = {
-          em_dash_rate: 5,          // max ~5 per 100 words = 100%
-          bullet_density: 5,        // same
-          bold_header_density: 5,
-          hedging_rate: 2,          // hedges are rarer
-          mean_sentence_length: 40, // 40 words/sentence = 100%
-          std_sentence_length: 20,
-          oxford_comma_rate: 1,     // 0-1 ratio → *100
-          has_numbered_steps: 1,    // binary
-          has_preamble: 1,
-          parenthetical_rate: 3
-        };
-        const normalized = {};
-        for (const sig of SIGNALS) {
-          const raw = rawFeatures[sig.id] ?? 0;
-          const scale = SCALE_MAP[sig.id] ?? 1;
-          // oxford_comma_rate and has_* are already 0-1, others are per-100
-          if (sig.id === 'oxford_comma_rate' || sig.id === 'has_numbered_steps' || sig.id === 'has_preamble') {
-            normalized[sig.id] = Math.min(100, raw * 100);
-          } else {
-            normalized[sig.id] = Math.min(100, (raw / scale) * 100);
-          }
-        }
-        setProbeResult(normalized);
+        const featuresRes = await api.post('/features', { text: probeText }, { timeout: 8000 });
+        if (cancelled) return;
+        setProbeResult(normalizeFeatures(featuresRes.data));
+        setProbeError('');
       } catch (err) {
-        console.error('Features API error:', err);
+        if (cancelled) return;
         setProbeResult(null);
+        setProbeError(errorMessage(err));
       }
     }, 500);
-    return () => clearTimeout(timeout);
-  }, [probeText]);
+    return () => { cancelled = true; clearTimeout(timeout); };
+  }, [probeText, probeReady]);
+
+  const shownProbe = probeReady ? probeResult : null;
 
   const syntheticPoints = useMemo(() => {
     const pts = [];
@@ -168,7 +148,13 @@ const SignalExplainer = () => {
     return pts;
   }, []);
 
-  const displayData = dataset.length > 0 ? dataset : syntheticPoints;
+  // Real samples carry raw backend features (rates, ratios), so they must be put on the
+  // same 0-100 scale as the synthetic baselines before plotting.
+  const displayData = useMemo(() => (
+    dataset.length > 0
+      ? dataset.map((d, i) => ({ ...d, id: d.id ?? i, features: normalizeFeatures(d.features) }))
+      : syntheticPoints
+  ), [dataset, syntheticPoints]);
 
   return (
     <div style={{ maxWidth: '1200px', margin: '0 auto' }}>
@@ -177,25 +163,32 @@ const SignalExplainer = () => {
         <p>Explore the DNA of AI writing styles and the signals that distinguish them.</p>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 380px', gap: '2.5rem' }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '2.5rem' }}>
+      <div className="layout-main-wide-side">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '2.5rem', minWidth: 0 }}>
           <div className="glass-panel" style={{ padding: '2rem' }}>
-            <h3 style={{ marginBottom: '2rem' }}>Signal Comparison Matrix</h3>
+            <h3 style={{ marginBottom: '1rem' }}>Signal Comparison Matrix</h3>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.5rem', fontSize: '0.75rem' }} aria-label="Legend">
+              {Object.keys(REF_VALUES).map(m => (
+                <span key={m} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <span style={{ width: 10, height: 10, borderRadius: 2, background: modelColor(m) }} aria-hidden="true" />{m}
+                </span>
+              ))}
+            </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
               {SIGNALS.map(signal => (
-                <div key={signal.id} onMouseEnter={() => setActiveSignal(signal.id)} onMouseLeave={() => setActiveSignal(null)}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
-                    <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>{signal.name}</span>
-                    <Info size={14} style={{ opacity: 0.3 }} title={signal.desc} />
+                <div key={signal.id} onMouseEnter={() => setActiveSignal(signal.id)} onMouseLeave={() => setActiveSignal(null)} onFocus={() => setActiveSignal(signal.id)} onBlur={() => setActiveSignal(null)} tabIndex={0} aria-label={`${signal.name}: ${signal.desc}`}>
+                  <div style={{ marginBottom: '0.6rem' }}>
+                    <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{signal.name}</div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{signal.desc}</div>
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '1rem', height: '12px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '0.75rem', height: '12px' }}>
                     {Object.entries(REF_VALUES).map(([model, values]) => (
-                      <div key={model} style={{ height: '100%', background: 'rgba(255,255,255,0.05)', borderRadius: '6px', overflow: 'hidden' }}>
+                      <div key={model} title={`${model}: ${values[signal.id]}`} style={{ height: '100%', background: 'rgba(255,255,255,0.08)', borderRadius: '6px', overflow: 'hidden' }}>
                         <motion.div 
                           initial={{ width: 0 }} 
                           animate={{ width: `${values[signal.id]}%` }} 
                           transition={{ duration: 0.5 }}
-                          style={{ height: '100%', background: DNA_CARDS.find(c => c.model === model).color, opacity: activeSignal && activeSignal !== signal.id ? 0.3 : 1 }} 
+                          style={{ height: '100%', background: modelColor(model), opacity: activeSignal && activeSignal !== signal.id ? 0.3 : 1 }} 
                         />
                       </div>
                     ))}
@@ -207,25 +200,28 @@ const SignalExplainer = () => {
 
           <div className="glass-panel" style={{ padding: '2.5rem', textAlign: 'center' }}>
             <h3 style={{ marginBottom: '1.5rem' }}>Interactive Signal Probe</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '2rem', alignItems: 'center' }}>
+            <div className="layout-two">
               <div style={{ textAlign: 'left' }}>
-                <p style={{ color: 'var(--text-secondary)', marginBottom: '1.5rem', fontSize: '0.9rem' }}>Paste text to see its fingerprint compared to the model baselines.</p>
-                <textarea className="glass-input" style={{ width: '100%', minHeight: '150px', marginBottom: '1rem' }} placeholder="Paste text here to probe..." value={probeText} onChange={e => setProbeText(e.target.value)} />
+                <label htmlFor="probe-input" style={{ display: 'block', color: 'var(--text-secondary)', marginBottom: '1rem', fontSize: '0.9rem' }}>Paste text to see its fingerprint (white outline) compared to the model baselines.</label>
+                <textarea id="probe-input" className="glass-input" style={{ width: '100%', minHeight: '150px', marginBottom: '0.5rem' }} placeholder="Paste text here to probe (10+ words)..." value={probeText} maxLength={50000} onChange={e => setProbeText(e.target.value)} />
+                <div style={{ fontSize: '0.75rem', color: probeError ? 'var(--accent-llama)' : 'var(--text-muted)' }} aria-live="polite">
+                  {probeError && probeReady ? probeError : probeReady ? (shownProbe ? 'Fingerprint updated.' : 'Measuring...') : `${countWords(probeText)} / 10 words`}
+                </div>
               </div>
               <div style={{ display: 'flex', justifyContent: 'center' }}>
-                <RadarChart data={probeResult} />
+                <RadarChart data={shownProbe} />
               </div>
             </div>
           </div>
 
           <div className="glass-panel" style={{ padding: '2rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', marginBottom: '2rem' }}>
               <h3>Signal Correlation Explorer</h3>
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <select className="glass-input" style={{ fontSize: '0.7rem' }} value={scatterX} onChange={e => setScatterX(e.target.value)}>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <select aria-label="X axis signal" className="glass-input" style={{ fontSize: '0.75rem', width: 'auto', padding: '0.5rem 0.75rem' }} value={scatterX} onChange={e => setScatterX(e.target.value)}>
                   {SIGNALS.map(s => <option key={s.id} value={s.id}>X: {s.name}</option>)}
                 </select>
-                <select className="glass-input" style={{ fontSize: '0.7rem' }} value={scatterY} onChange={e => setScatterY(e.target.value)}>
+                <select aria-label="Y axis signal" className="glass-input" style={{ fontSize: '0.75rem', width: 'auto', padding: '0.5rem 0.75rem' }} value={scatterY} onChange={e => setScatterY(e.target.value)}>
                   {SIGNALS.map(s => <option key={s.id} value={s.id}>Y: {s.name}</option>)}
                 </select>
               </div>
@@ -238,10 +234,10 @@ const SignalExplainer = () => {
                   style={{ 
                     position: 'absolute', 
                     width: '6px', height: '6px', borderRadius: '50%', 
-                    background: DNA_CARDS.find(c => c.model === d.model_label).color,
+                    background: modelColor(d.model_label),
                     left: `${Math.min(95, Math.max(5, (d.features[scatterX] || 0)))}%`,
                     bottom: `${Math.min(95, Math.max(5, (d.features[scatterY] || 0)))}%`,
-                    boxShadow: `0 0 10px ${DNA_CARDS.find(c => c.model === d.model_label).color}44`,
+                    boxShadow: `0 0 10px ${modelColor(d.model_label)}44`,
                     opacity: dataset.length === 0 ? 0.4 : 1
                   }}
                   title={`${d.model_label}: ${d.topic}`}
@@ -259,7 +255,7 @@ const SignalExplainer = () => {
           </div>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', minWidth: 0 }}>
           {DNA_CARDS.map(card => (
             <div key={card.model} className="glass-panel" style={{ padding: '1.5rem', borderLeft: `4px solid ${card.color}` }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
@@ -278,23 +274,23 @@ const SignalExplainer = () => {
             </div>
           ))}
           
-          <div className="glass-panel" style={{ padding: '1.5rem', background: 'var(--accent-primary)11', borderColor: 'var(--accent-primary)33' }}>
+          <div className="glass-panel" style={{ padding: '1.5rem' }} aria-live="polite">
             <h4 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem', color: 'var(--accent-primary)' }}>
               <Activity size={16} /> Live Signal Feed
             </h4>
             {latestAnalysis ? (
               <div>
-                <div style={{ fontSize: '0.85rem', fontWeight: 800, color: DNA_CARDS.find(c => c.model === latestAnalysis.winner).color, marginBottom: '0.5rem' }}>
+                <div style={{ fontSize: '0.85rem', fontWeight: 800, color: modelColor(latestAnalysis.winner), marginBottom: '0.5rem' }}>
                   Predicted: {latestAnalysis.winner}
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-                  {latestAnalysis.top_signals.map(s => (
+                  {(latestAnalysis.top_signals || []).map(s => (
                     <span key={s} style={{ fontSize: '0.65rem', padding: '0.2rem 0.4rem', background: 'rgba(255,253,242,0.05)', border: '1px solid rgba(255,253,242,0.1)', borderRadius: '4px' }}>{s}</span>
                   ))}
                 </div>
               </div>
             ) : (
-              <div style={{ fontSize: '0.75rem', opacity: 0.6 }}>
+              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
                 Push signals from the Live Classifier in real-time to compare against baselines.
               </div>
             )}

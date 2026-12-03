@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 
 const CurveLoops = () => {
   const canvasRef = useRef(null);
@@ -64,7 +64,8 @@ const CurveLoops = () => {
 
   return (
     <canvas 
-      ref={canvasRef} 
+      ref={canvasRef}
+      aria-hidden="true"
       style={{
         position: 'fixed',
         top: 0,

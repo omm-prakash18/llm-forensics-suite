@@ -1,10 +1,6 @@
-fastapi
-uvicorn
-pydantic
-pandas
-numpy
-joblib
-scikit-learn
-lightgbm
-seaborn
-matplotlib
+fastapi>=0.115
+uvicorn>=0.30
+pydantic>=2.7
+numpy>=1.26
+requests>=2.32.4
+python-dotenv>=1.0
